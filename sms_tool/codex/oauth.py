@@ -9,7 +9,6 @@ from typing import Any
 
 from ..config import CFG
 from ..kernel.native_loader import load_native_module
-from ..mailbox.router import snapshot_mailbox_message
 from ..sentinel.runner import SentinelRunnerError
 from .oauth_helpers import (
     AUTH_BASE,
@@ -74,6 +73,7 @@ from .oauth_helpers import (
     select_workspace_impl as _select_workspace_impl,
     send_passwordless_otp_impl as _send_passwordless_otp_impl,
     set_fingerprint_device,
+    snapshot_mailbox_message,
     upsert_account,
 )
 from .phone import complete_phone_verification
@@ -520,6 +520,15 @@ def _resolve_post_otp_validate_redirect(
     )
 
 
+def _prepare_passwordless_otp(mailbox, session, did, current_url, proxy=None):
+    """Snapshot the inbox and start a fresh OTP transaction."""
+    issued_after = int(time.time())
+    snapshot_mailbox_message(mailbox, proxy=proxy)
+    send_result = _send_passwordless_otp(session, did, current_url, proxy=proxy)
+    document_navigation_id = str(send_result.get("document_navigation_id") or "").strip()
+    return issued_after, send_result, document_navigation_id
+
+
 def _passwordless_login_and_exchange(
     session,
     oauth,
@@ -549,14 +558,9 @@ def _passwordless_login_and_exchange(
     # still propagating.  Codex relogin used to omit this baseline entirely,
     # which made the poll submit an older valid-looking code and receive
     # ``401 wrong_email_otp_code`` even though the mailbox had the new code.
-    issued_after = int(time.time())
-    snapshot_mailbox_message(mailbox, proxy=proxy)
-    send_result = _send_passwordless_otp(session, did, current_url, proxy=proxy)
-    # Browser-style ``passwordless/send-otp`` establishes a page transaction.
-    # Its navigation id must be carried into every validate request in that
-    # transaction. Without it, a valid mailbox code is answered with 401 and a
-    # retry can then turn into 409 ``invalid_state``.
-    document_navigation_id = str(send_result.get("document_navigation_id") or "").strip()
+    issued_after, send_result, document_navigation_id = _prepare_passwordless_otp(
+        mailbox, session, did, current_url, proxy=proxy
+    )
     if send_result.get("hard_error"):
         return {
             "ok": False,

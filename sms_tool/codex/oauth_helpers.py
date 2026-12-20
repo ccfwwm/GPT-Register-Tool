@@ -28,6 +28,7 @@ from ..mailbox.router import (
     MailboxTokenExpiredError as MailboxTokenExpiredError,
     mailbox_has_inbox_credentials as mailbox_has_inbox_credentials,
     poll_email_otp as poll_email_otp,
+    snapshot_mailbox_message as snapshot_mailbox_message,
 )
 from ..observability.operator_output import emit as _emit
 from ..providers import mailbox_gmail
