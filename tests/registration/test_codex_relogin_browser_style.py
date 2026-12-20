@@ -260,3 +260,48 @@ def test_browser_style_send_reuses_page_navigation_id_on_validate():
     assert validate_headers["x-openai-document-navigation-id"] == send_headers["x-openai-document-navigation-id"]
     assert validate_headers["x-access-flow-invocation-id"]
     assert validate_headers["x-access-flow-invocation-id"] != send_headers["x-access-flow-invocation-id"]
+
+
+def test_passwordless_login_snapshots_mailbox_before_requesting_new_otp():
+    """A relogin poll must exclude messages already present before send-otp."""
+    send = _ok_response(pending=False, mode="passwordless_login")
+    validate = SimpleNamespace(status_code=200, text="{}", json=lambda: {})
+    session = Mock()
+    session.post.side_effect = [send, validate]
+    order = []
+
+    def snapshot(*_args, **_kwargs):
+        order.append("snapshot")
+
+    def send_otp(*_args, **_kwargs):
+        order.append("send")
+        return {"ok": True, "document_navigation_id": "nav-1"}
+
+    with (
+        _cfg(browser_style_send_otp=True),
+        patch.object(codex_oauth, "snapshot_mailbox_message", side_effect=snapshot),
+        patch.object(codex_oauth, "_send_passwordless_otp", side_effect=send_otp),
+        patch.object(codex_oauth, "_codex_sentinel", return_value={}),
+        patch.object(codex_oauth, "poll_email_otp", return_value="123456"),
+        patch.object(codex_oauth, "_next_url", return_value="https://chatgpt.com/consent"),
+        patch.object(codex_oauth, "_follow_redirects", return_value=(None, "https://chatgpt.com/consent")),
+        patch.object(
+            codex_oauth,
+            "_finish_authorization",
+            return_value={"ok": True, "tokens": {"access_token": "at", "refresh_token": "rt"}},
+        ),
+    ):
+        result = codex_oauth._passwordless_login_and_exchange(
+            session=session,
+            oauth={"state": "s", "code_verifier": "v", "redirect_uri": "http://localhost"},
+            data={
+                "email": "user@example.com",
+                "mailbox": {"email": "user@example.com", "provider": "remail", "token": "cid"},
+            },
+            did="did-1",
+            current_url="https://auth.openai.com/email-verification",
+            timeout=30,
+        )
+
+    assert result["ok"]
+    assert order == ["snapshot", "send"]

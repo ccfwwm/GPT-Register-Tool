@@ -9,6 +9,7 @@ from typing import Any
 
 from ..config import CFG
 from ..kernel.native_loader import load_native_module
+from ..mailbox.router import snapshot_mailbox_message
 from ..sentinel.runner import SentinelRunnerError
 from .oauth_helpers import (
     AUTH_BASE,
@@ -542,7 +543,14 @@ def _passwordless_login_and_exchange(
             "last_url": _safe_url(current_url),
         }
 
+    # Capture the mailbox state before requesting a new OTP.  The ReMail
+    # provider intentionally allows a small clock-skew grace window, so a
+    # previous message can otherwise remain eligible while the new message is
+    # still propagating.  Codex relogin used to omit this baseline entirely,
+    # which made the poll submit an older valid-looking code and receive
+    # ``401 wrong_email_otp_code`` even though the mailbox had the new code.
     issued_after = int(time.time())
+    snapshot_mailbox_message(mailbox, proxy=proxy)
     send_result = _send_passwordless_otp(session, did, current_url, proxy=proxy)
     # Browser-style ``passwordless/send-otp`` establishes a page transaction.
     # Its navigation id must be carried into every validate request in that
