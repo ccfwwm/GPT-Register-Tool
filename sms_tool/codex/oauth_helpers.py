@@ -873,6 +873,19 @@ def select_workspace_if_needed_impl(
     return {"ok": True, "url": final_url, "workspace_id": workspace_id}
 
 
+def passwordless_validate_headers(did, document_navigation_id=""):
+    """Build validate headers that match a browser-style OTP page transaction."""
+    extra = {
+        "Referer": endpoints.AUTH_BASE + "/email-verification",
+        "content-type": "application/json",
+    }
+    navigation_id = str(document_navigation_id or "").strip()
+    if navigation_id:
+        extra["x-openai-document-navigation-id"] = navigation_id
+        extra["x-access-flow-invocation-id"] = str(uuid.uuid4())
+    return _oai_headers(did, extra)
+
+
 def send_passwordless_otp_impl(
     session,
     did,
@@ -888,6 +901,7 @@ def send_passwordless_otp_impl(
     browser_style = browser_style_enabled_fn()
     sentinel = load_cached_sentinel_fn()
     browser_headers = None
+    document_navigation_id = ""
     if browser_style:
         _emit(_LOGGER, "[*] Passwordless browser-style send-otp")
         try:
@@ -895,6 +909,15 @@ def send_passwordless_otp_impl(
         except Exception as exc:
             return {"ok": False, "hard_error": True, "error": f"passwordless_send_sentinel_failed:{exc}"}
         browser_headers = browser_style_headers_fn(did, issued.token)
+        # The browser keeps this page-level id stable from the empty-body
+        # send-otp request through the later validate request. Return it to the
+        # caller so a browser-style send cannot be followed by a legacy-shaped
+        # validate request that the auth service treats as a different session.
+        document_navigation_id = str(
+            (browser_headers or {}).get("x-openai-document-navigation-id")
+            or (browser_headers or {}).get("X-OpenAI-Document-Navigation-Id")
+            or ""
+        ).strip()
     for endpoint in (
         endpoints.AUTH_BASE + "/api/accounts/passwordless/send-otp",
         endpoints.AUTH_BASE + "/api/accounts/email-otp/send",
@@ -924,7 +947,10 @@ def send_passwordless_otp_impl(
                     f"[*] Passwordless OTP send accepted: {endpoint.rsplit('/', 1)[-1]} "
                     f"{_describe_send_otp_answer(response)}",
                 )
-                return {"ok": True, "endpoint": endpoint}
+                result = {"ok": True, "endpoint": endpoint}
+                if document_navigation_id:
+                    result["document_navigation_id"] = document_navigation_id
+                return result
             _emit(_LOGGER, f"[*] Passwordless OTP send skipped: {endpoint.rsplit('/', 1)[-1]} {response.status_code}")
             if response.status_code == 409:
                 _emit(_LOGGER, "[*] Passwordless OTP send already pending; continuing to mailbox polling")

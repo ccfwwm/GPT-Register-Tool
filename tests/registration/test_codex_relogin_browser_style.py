@@ -217,3 +217,46 @@ def test_config_rejects_non_boolean_relogin_toggles():
     for key in ("browser_style_send_otp", "password_first_relogin"):
         with pytest.raises(ConfigError, match=rf"codex_oauth\.{key} must be a boolean"):
             validate_config({"codex_oauth": {key: "yes"}})
+
+
+def test_browser_style_send_reuses_page_navigation_id_on_validate():
+    """A browser-style send and validate must stay in one page transaction."""
+    send = _ok_response(pending=False, mode="passwordless_login")
+    validate = SimpleNamespace(status_code=200, text="{}", json=lambda: {})
+    session = Mock()
+    session.post.side_effect = [send, validate]
+    issued = SimpleNamespace(token="fresh-json", so_token="so")
+
+    with (
+        _cfg(browser_style_send_otp=True),
+        patch.object(codex_oauth, "load_cached_sentinel", return_value={}),
+        patch.object(codex_oauth, "issue_sentinel_flow", return_value=issued),
+        patch.object(codex_oauth, "_codex_sentinel", return_value={}),
+        patch.object(codex_oauth, "poll_email_otp", return_value="123456"),
+        patch.object(codex_oauth, "_next_url", return_value="https://chatgpt.com/consent"),
+        patch.object(codex_oauth, "_follow_redirects", return_value=(None, "https://chatgpt.com/consent")),
+        patch.object(
+            codex_oauth,
+            "_finish_authorization",
+            return_value={"ok": True, "tokens": {"access_token": "at", "refresh_token": "rt"}},
+        ),
+    ):
+        result = codex_oauth._passwordless_login_and_exchange(
+            session=session,
+            oauth={"state": "s", "code_verifier": "v", "redirect_uri": "http://localhost"},
+            data={
+                "email": "user@example.com",
+                "mailbox": {"email": "user@example.com", "token": "cid", "refresh_token": "mail-rt"},
+            },
+            did="did-1",
+            current_url="https://auth.openai.com/email-verification",
+            timeout=30,
+        )
+
+    assert result["ok"]
+    assert session.post.call_count == 2
+    send_headers = {k.lower(): v for k, v in session.post.call_args_list[0].kwargs["headers"].items()}
+    validate_headers = {k.lower(): v for k, v in session.post.call_args_list[1].kwargs["headers"].items()}
+    assert validate_headers["x-openai-document-navigation-id"] == send_headers["x-openai-document-navigation-id"]
+    assert validate_headers["x-access-flow-invocation-id"]
+    assert validate_headers["x-access-flow-invocation-id"] != send_headers["x-access-flow-invocation-id"]

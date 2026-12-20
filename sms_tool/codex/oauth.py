@@ -42,6 +42,7 @@ from .oauth_helpers import (
     _new_oauth_request as _new_oauth_request,
     _next_url as _next_url,
     _oai_headers,
+    passwordless_validate_headers as _passwordless_validate_headers,
     _write_oauth_account_state as _write_oauth_account_state,
     apply_to_session as _apply_tls_fingerprint,
     atomic_write_text,
@@ -543,6 +544,11 @@ def _passwordless_login_and_exchange(
 
     issued_after = int(time.time())
     send_result = _send_passwordless_otp(session, did, current_url, proxy=proxy)
+    # Browser-style ``passwordless/send-otp`` establishes a page transaction.
+    # Its navigation id must be carried into every validate request in that
+    # transaction. Without it, a valid mailbox code is answered with 401 and a
+    # retry can then turn into 409 ``invalid_state``.
+    document_navigation_id = str(send_result.get("document_navigation_id") or "").strip()
     if send_result.get("hard_error"):
         return {
             "ok": False,
@@ -604,9 +610,7 @@ def _passwordless_login_and_exchange(
         validate = session.post(
             endpoints.AUTH_BASE + "/api/accounts/email-otp/validate",
             headers=with_sentinel(
-                _oai_headers(
-                    did, {"Referer": endpoints.AUTH_BASE + "/email-verification", "content-type": "application/json"}
-                ),
+                _passwordless_validate_headers(did, document_navigation_id),
                 _codex_sentinel(session, did, flow=EMAIL_OTP_VALIDATE_FLOW, proxy=proxy),
             ),
             json={"code": code},
